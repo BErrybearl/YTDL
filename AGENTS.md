@@ -3,8 +3,9 @@
 # 协作约定
 
 - 提交格式：`agent(YTDL): 中文标题`；按路径提交，不用 `git add -A`、`git add .` 或 `git commit -a`。
-- 测试：`pytest`（占位：按实际测试入口修改）。
+- 测试：`python -m unittest discover -s tests -v`（所有测试必须通过 `YTDL_HOME` 指向临时目录，禁止触碰真实状态目录与联网）。
 - 项目定位：基于 yt-dlp 的本地 YouTube 视频与音频下载 WebUI 工具
+- 目录结构：`ytdl/`（核心包与 `static/` 零构建前端）、`tests/`（单测与集成测试）、`scripts/`（合规检查与环境脚本）、`DESIGN.md`（接口与模块契约）、`STATUS.md`（当前状态）。
 
 <!-- vibe-rules:begin -->
 ## 开发规则
