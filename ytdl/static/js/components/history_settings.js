@@ -570,6 +570,21 @@ export function mountSettingsPanel(container, store, api) {
   const templateInput = h('input', { type: 'text', class: 'hs-input', placeholder: '%(title)s [%(id)s].%(ext)s', value: config.output_template || '' });
   const templateStatus = h('p', { class: 'hs-status', hidden: true });
   const proxyInput = h('input', { type: 'text', class: 'hs-input', placeholder: 'http://127.0.0.1:7890 或 socks5://127.0.0.1:1080', value: config.proxy || '' });
+  const youtubeClientOptions = [
+    ['default', '默认自动（推荐，搭配 Cookie 最稳）'],
+    ['android_vr', 'Android VR（免 Cookie 备选）'],
+    ['tv', 'TV 客户端（免 Cookie 备选）'],
+    ['ios', 'iOS 客户端'],
+    ['mweb', '移动网页（mweb）'],
+    ['web_safari', 'Safari 网页（web_safari）'],
+    ['web_embedded', '嵌入式网页（web_embedded）'],
+  ];
+  const youtubeClientSelect = h('select', { class: 'hs-input hs-select' },
+    ...youtubeClientOptions.map(([val, label]) => h('option', { value: val }, label)),
+  );
+  youtubeClientSelect.value = youtubeClientOptions.some(([val]) => val === config.youtube_client)
+    ? config.youtube_client
+    : 'default';
   const extraArgs = h('input', { type: 'text', class: 'hs-input', placeholder: '例如 --limit-rate 5M', value: config.default_extra_args || '' });
   const saveBasic = h('button', { type: 'button', class: 'hs-btn hs-btn-primary' }, '保存基础设置');
 
@@ -578,6 +593,7 @@ export function mountSettingsPanel(container, store, api) {
       field('默认下载目录', downloadDir, '支持中文与空格路径，任务完成后的文件保存到这里。'),
       field('默认并发数', concurrency, '可填 1–8，下载进行中也可在队列页临时调整。'),
       field('HTTP / SOCKS 代理地址', proxyInput, '留空表示直连；支持 http://、https://、socks5://、socks5h://。'),
+      field('YouTube 客户端模式', youtubeClientSelect, '遇到防机器人验证时可尝试切换客户端，或配合下方 Cookie 认证。'),
       field('默认自定义 CLI 参数', extraArgs, '会追加到 yt-dlp 命令，禁止使用危险参数。'),
     ),
     h('label', { class: 'hs-check' }, autoDedup, '自动去重：同一媒体的已完成记录存在时提示或跳过'),
@@ -1085,6 +1101,9 @@ export function mountSettingsPanel(container, store, api) {
     autoDedup.checked = config.auto_dedup !== false;
     templateInput.value = config.output_template || '';
     proxyInput.value = config.proxy || '';
+    youtubeClientSelect.value = youtubeClientOptions.some(([val]) => val === config.youtube_client)
+      ? config.youtube_client
+      : 'default';
     extraArgs.value = config.default_extra_args || '';
     cookieBrowser.value = COOKIE_BROWSERS.includes(config.cookie_browser) ? config.cookie_browser : 'edge';
     const mode = COOKIE_MODES.includes(config.cookie_mode) ? config.cookie_mode : 'none';
@@ -1162,6 +1181,7 @@ export function mountSettingsPanel(container, store, api) {
       auto_dedup: autoDedup.checked,
       output_template: template,
       proxy: proxyInput.value.trim(),
+      youtube_client: youtubeClientSelect.value,
       default_extra_args: extraArgs.value.trim(),
     };
     withBusy(saveBasic, '保存中…', async () => {

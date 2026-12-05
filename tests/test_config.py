@@ -136,6 +136,13 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(saved.concurrency, 2)
         self.assertEqual(load_config().concurrency, 2)
 
+    def test_youtube_client_config_roundtrip(self) -> None:
+        updated = update_config({"youtube_client": "android_vr"})
+        self.assertEqual(updated.youtube_client, "android_vr")
+        self.assertEqual(load_config().youtube_client, "android_vr")
+        with self.assertRaises(ValueError):
+            update_config({"youtube_client": "invalid_client"})
+
 
 if __name__ == "__main__":
     unittest.main()

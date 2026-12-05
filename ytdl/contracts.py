@@ -90,6 +90,7 @@ class AppConfig:
     proxy: str = ""
     cookie_mode: str = CookieMode.NONE.value
     cookie_browser: str = "edge"
+    youtube_client: str = "default"  # "default" | "android_vr" | "tv" | "ios" | "mweb" | "web_safari" | "web_embedded"
     default_preset_id: str = "video_1080p_mp4"
     output_template: str = DEFAULT_OUTPUT_TEMPLATE
     default_extra_args: str = ""

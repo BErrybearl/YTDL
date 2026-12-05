@@ -122,6 +122,8 @@ def build_ytdlp_command(url: str, options: DownloadOptions, config: AppConfig,
         args += ["--cookies", str(get_state_dir() / "cookies.txt")]
     if config.proxy:
         args += ["--proxy", config.proxy]
+    if getattr(config, "youtube_client", "default") not in ("", "default"):
+        args += ["--extractor-args", f"youtube:player_client={config.youtube_client}"]
     args += _media_args(options)
     args += ["-P", output_dir or options.output_dir or config.download_dir,
              "-o", options.output_template or config.output_template]

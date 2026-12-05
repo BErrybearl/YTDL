@@ -287,6 +287,16 @@ class CmdBuilderTest(unittest.TestCase):
         self.assertNotEqual(build_media_key(first), build_media_key(audio))
         self.assertIsInstance(build_media_key(first), str)
 
+    def test_youtube_client_argument(self) -> None:
+        default_args = self.build(DownloadOptions(), config=AppConfig(youtube_client="default"))
+        self.assertNotIn("--extractor-args", default_args)
+
+        vr_args = self.build(DownloadOptions(), config=AppConfig(youtube_client="android_vr"))
+        self.assertTrue(
+            contains_sequence(vr_args, ["--extractor-args", "youtube:player_client=android_vr"]),
+            f"应注入 youtube:player_client=android_vr，实际：{vr_args}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

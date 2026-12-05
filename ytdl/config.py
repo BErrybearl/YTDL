@@ -15,6 +15,7 @@ _LOCK = RLock()
 _CHOICES = {
     "cookie_mode": tuple(mode.value for mode in CookieMode),
     "theme": ("system", "light", "dark"),
+    "youtube_client": ("default", "android_vr", "tv", "ios", "mweb", "web_safari", "web_embedded"),
 }
 
 

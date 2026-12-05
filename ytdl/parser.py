@@ -81,6 +81,8 @@ def parse_url(url: str, config: AppConfig, env: EnvStatus | None = None, runner=
             "--encoding", "utf-8"]
     if config.proxy:
         argv.extend(["--proxy", config.proxy])
+    if getattr(config, "youtube_client", "default") not in ("", "default"):
+        argv.extend(["--extractor-args", f"youtube:player_client={config.youtube_client}"])
     if config.cookie_mode == CookieMode.FILE:
         argv.extend(["--cookies", str(get_state_dir() / "cookies.txt")])
     elif config.cookie_mode == CookieMode.BROWSER:
