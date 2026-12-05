@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="YTDL：基于 yt-dlp 的本地视频与音频下载工作台">
+  <title>YTDL · 下载工作台</title>
+  <link rel="icon" href="data:,">
+  <!-- 先设计令牌，再应用样式；两者均由本地静态服务提供。 -->
+  <link rel="stylesheet" href="/static/css/tokens.css">
+  <link rel="stylesheet" href="/static/css/app.css">
+  <style>
+    /* 保证 hidden 属性不被组件样式里的 display 覆盖。 */
+    [hidden] { display: none !important; }
+  </style>
+  <script type="module" src="/static/js/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-block">
+      <span class="brand">YTDL</span>
+      <span class="brand-sub">本地下载工作台</span>
+    </div>
+
+    <div class="env-pills" id="env-status" aria-label="运行环境状态">
+      <span class="pill pill--pending" id="pill-ytdlp" title="yt-dlp">yt-dlp · 检测中</span>
+      <span class="pill pill--pending" id="pill-ffmpeg" title="FFmpeg">FFmpeg · 检测中</span>
+      <span class="pill pill--pending" id="pill-js" title="JS 运行时">JS 运行时 · 检测中</span>
+    </div>
+
+    <div class="queue-summary" id="queue-summary" aria-label="队列实时摘要">
+      <span class="queue-summary__item">下载中 <b id="sum-running">0</b></span>
+      <span class="queue-summary__item">排队 <b id="sum-queued">0</b></span>
+      <span class="queue-summary__item">失败 <b id="sum-failed">0</b></span>
+      <span class="queue-summary__item">总速度 <b id="sum-speed">—</b></span>
+    </div>
+
+    <div class="topbar__actions">
+      <span class="connection connection--connecting" id="connection" role="status">连接中…</span>
+      <button class="btn btn--ghost" id="theme-toggle" type="button" aria-label="切换主题">主题：跟随系统</button>
+      <button class="btn btn--danger" id="shutdown" type="button">停止服务</button>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="主导航">
+    <button class="tab is-active" id="tab-btn-parse" type="button" role="tab"
+            data-tab="parse" aria-controls="tab-parse" aria-selected="true" tabindex="0">解析下载</button>
+    <button class="tab" id="tab-btn-queue" type="button" role="tab"
+            data-tab="queue" aria-controls="tab-queue" aria-selected="false" tabindex="-1">
+      下载队列
+      <span class="tab__badge" id="queue-count" aria-label="进行中任务 0 个" hidden>0</span>
+    </button>
+    <button class="tab" id="tab-btn-history" type="button" role="tab"
+            data-tab="history" aria-controls="tab-history" aria-selected="false" tabindex="-1">历史文件</button>
+    <button class="tab" id="tab-btn-settings" type="button" role="tab"
+            data-tab="settings" aria-controls="tab-settings" aria-selected="false" tabindex="-1">预设与设置</button>
+  </nav>
+
+  <main class="workspace">
+    <section class="panel" id="tab-parse" role="tabpanel" aria-labelledby="tab-btn-parse" tabindex="-1">
+      <p class="panel__placeholder">正在加载解析面板…</p>
+    </section>
+    <section class="panel" id="tab-queue" role="tabpanel" aria-labelledby="tab-btn-queue" tabindex="-1" hidden>
+      <p class="panel__placeholder">正在加载下载队列…</p>
+    </section>
+    <section class="panel" id="tab-history" role="tabpanel" aria-labelledby="tab-btn-history" tabindex="-1" hidden>
+      <p class="panel__placeholder">正在加载历史文件…</p>
+    </section>
+    <section class="panel" id="tab-settings" role="tabpanel" aria-labelledby="tab-btn-settings" tabindex="-1" hidden>
+      <p class="panel__placeholder">正在加载预设与设置…</p>
+    </section>
+  </main>
+
+  <div class="toast-container" id="toast-container" aria-live="polite" aria-relevant="additions"></div>
+
+  <dialog class="preview-modal" id="preview-modal" aria-labelledby="preview-title">
+    <header class="preview-modal__head">
+      <h2 class="preview-modal__title" id="preview-title">媒体预览</h2>
+      <button class="btn btn--ghost" id="preview-close" type="button">关闭</button>
+    </header>
+    <div class="preview-modal__body" id="preview-content"></div>
+  </dialog>
+
+  <div class="shutdown-overlay" id="shutdown-overlay" role="status" aria-live="polite" hidden>
+    <div class="shutdown-overlay__card">
+      <h2 class="shutdown-overlay__title">服务已停止</h2>
+      <p class="shutdown-overlay__text">下载队列已暂停，现在可以安全关闭此页面。需要继续下载时，请重新启动 YTDL。</p>
+    </div>
+  </div>
+
+  <noscript>
+    <p class="noscript">YTDL 前端需要启用 JavaScript 才能使用，请在浏览器设置中允许脚本后刷新页面。</p>
+  </noscript>
+</body>
+</html>
