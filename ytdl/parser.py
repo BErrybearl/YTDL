@@ -9,6 +9,7 @@ from .contracts import (
     AppConfig, CookieMode, EnvStatus, FormatOption, ParsedMedia, PlaylistEntry,
     get_state_dir,
 )
+from .progress_parser import diagnose_error
 
 
 def normalize_url(raw: str) -> str:
@@ -95,7 +96,10 @@ def parse_url(url: str, config: AppConfig, env: EnvStatus | None = None, runner=
     except OSError as exc:
         raise RuntimeError(f"无法启动 yt-dlp：{exc}") from exc
     if code:
-        raise RuntimeError(stderr.strip() or f"yt-dlp 解析失败（退出码 {code}）")
+        lines = [ln for ln in (stderr or "").splitlines() if ln.strip()]
+        title, hint = diagnose_error(lines, code)
+        detail = lines[-1] if lines else f"退出码 {code}"
+        raise RuntimeError(f"{title}：{hint}（原始信息：{detail}）")
     try:
         data = json.loads(stdout)
     except json.JSONDecodeError as exc:
