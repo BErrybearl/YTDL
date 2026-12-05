@@ -1,0 +1,252 @@
+/* ==========================================================================
+   YTDL 设计令牌（tokens.css）
+   --------------------------------------------------------------------------
+   全站唯一的颜色、圆角、阴影、间距与字体来源；app.css 只消费这里的变量，
+   不直接写死色值。默认浅色工作台风格，支持两种深色切换方式：
+     1. <html data-theme="dark"> 手动切换
+     2. 系统 prefers-color-scheme: dark（用户显式选 light 时不生效）
+   使用顺序：先加载本文件，再加载 app.css。
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  /* ---------- 字体 ---------- */
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", -apple-system,
+    BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC",
+    "Source Han Sans SC", sans-serif;
+  --font-mono: "Cascadia Code", "JetBrains Mono", "SFMono-Regular", Consolas,
+    Menlo, "Noto Sans Mono CJK SC", "Microsoft YaHei Mono", monospace;
+
+  /* ---------- 字号 ---------- */
+  --text-2xs: 0.6875rem; /* 11px，辅助标记 */
+  --text-xs: 0.75rem;    /* 12px，徽章 / 表头 */
+  --text-sm: 0.8125rem;  /* 13px，次要信息 */
+  --text-base: 0.875rem; /* 14px，正文 */
+  --text-md: 1rem;       /* 16px，重点正文 */
+  --text-lg: 1.125rem;   /* 18px，小标题 */
+  --text-xl: 1.375rem;   /* 22px，卡片标题 */
+  --text-2xl: 1.75rem;   /* 28px，页面标题 */
+  --text-3xl: 2.25rem;   /* 36px，品牌或空状态 */
+
+  /* ---------- 间距（4px 基准） ---------- */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --space-8: 40px;
+  --space-9: 48px;
+  --space-10: 64px;
+
+  /* ---------- 圆角 ---------- */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 20px;
+  --radius-pill: 999px;
+
+  /* ---------- 尺寸与节奏 ---------- */
+  --topbar-height: 60px;
+  --tabbar-height: 44px;
+  --content-max: 1320px;
+  --control-height: 36px;
+  --control-height-sm: 30px;
+  --touch-target: 44px;
+
+  /* ---------- 语义色：浅色 ---------- */
+  --color-bg: #f3f5fa;
+  --color-bg-subtle: #eaedf6;
+  --color-surface: #ffffff;
+  --color-surface-2: #f8fafc;
+  --color-surface-hover: #eff3fb;
+  --color-surface-active: #e6ecf8;
+  --color-border: #dfe4ef;
+  --color-border-strong: #c6d0e2;
+
+  --color-text: #172033;
+  --color-text-muted: #58657a;
+  --color-text-faint: #6b7686;
+  --color-text-inverse: #f8fbff;
+
+  --color-primary: #2563eb;        /* 主色：界面主行动色，蓝 */
+  --color-primary-hover: #1d4ed8;
+  --color-primary-active: #1a43b8;
+  --color-primary-soft: #e7efff;
+  --color-primary-contrast: #ffffff;
+
+  --color-accent: #e11d48;         /* 点缀色：品牌红，用于标签与强调 */
+  --color-accent-soft: #ffe9ee;
+
+  --color-success: #15803d;
+  --color-success-soft: #e5f7ec;
+  --color-warning: #a34a08;
+  --color-warning-soft: #fdf1dc;
+  --color-error: #c81e1e;
+  --color-error-soft: #fdeaea;
+  --color-info: #0369a1;
+  --color-info-soft: #e3f3fd;
+
+  /* 语义别名：danger 与 error 同义，便于按钮、徽章按用途引用 */
+  --color-danger: var(--color-error);
+  --color-danger-soft: var(--color-error-soft);
+  /* 品牌渐变：主色蓝过渡到点缀红，用于品牌字与强调块 */
+  --gradient-brand: linear-gradient(115deg, var(--color-primary) 0%, var(--color-accent) 100%);
+
+  /* 终端 / 日志抽屉固定深色，不随主题变化 */
+  --color-log-bg: #0b1017;
+  --color-log-surface: #131a24;
+  --color-log-border: #263243;
+  --color-log-text: #cbd8ea;
+  --color-log-muted: #8192a8;
+  --color-log-accent: #7fb6ff;
+  --color-log-error: #ff8b8b;
+  --color-log-warn: #ffcf70;
+  --color-log-success: #6fe3a5;
+
+  --color-overlay: rgba(15, 23, 42, 0.55);
+  --color-focus-ring: rgba(37, 99, 235, 0.38);
+  --color-selection: rgba(37, 99, 235, 0.18);
+  --scrollbar-thumb: #c6d0e2;
+  --scrollbar-thumb-hover: #aab7cd;
+
+  /* 阴影：颜色由 --shadow-rgb 控制，深色主题只需换这一项 */
+  --shadow-rgb: 23 32 51;
+  --shadow-xs: 0 1px 1px rgb(var(--shadow-rgb) / 0.04);
+  --shadow-sm: 0 1px 2px rgb(var(--shadow-rgb) / 0.06),
+    0 1px 3px rgb(var(--shadow-rgb) / 0.08);
+  --shadow-md: 0 4px 10px rgb(var(--shadow-rgb) / 0.08),
+    0 2px 4px rgb(var(--shadow-rgb) / 0.05);
+  --shadow-lg: 0 12px 28px rgb(var(--shadow-rgb) / 0.14),
+    0 4px 10px rgb(var(--shadow-rgb) / 0.07);
+  --shadow-xl: 0 24px 56px rgb(var(--shadow-rgb) / 0.22),
+    0 8px 18px rgb(var(--shadow-rgb) / 0.1);
+  --shadow-focus: 0 0 0 3px var(--color-focus-ring);
+
+  /* 动效 */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --duration-fast: 120ms;
+  --duration-base: 200ms;
+  --duration-slow: 320ms;
+
+  --z-sticky: 40;
+  --z-header: 100;
+  --z-drawer: 400;
+  --z-modal: 500;
+  --z-toast: 600;
+}
+
+/* ---------- 显式深色主题 ---------- */
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --color-bg: #0e1117;
+  --color-bg-subtle: #131822;
+  --color-surface: #171c26;
+  --color-surface-2: #1c222e;
+  --color-surface-hover: #222a38;
+  --color-surface-active: #293244;
+  --color-border: #2a3242;
+  --color-border-strong: #3b4659;
+
+  --color-text: #e7ecf5;
+  --color-text-muted: #a3aebf;
+  --color-text-faint: #8a95a7;
+  --color-text-inverse: #0e1117;
+
+  --color-primary: #5b93ff;
+  --color-primary-hover: #7aa8ff;
+  --color-primary-active: #94b9ff;
+  --color-primary-soft: rgba(91, 147, 255, 0.16);
+  --color-primary-contrast: #08111f;
+
+  --color-accent: #fb7185;
+  --color-accent-soft: rgba(251, 113, 133, 0.16);
+
+  --color-success: #4ade80;
+  --color-success-soft: rgba(74, 222, 128, 0.14);
+  --color-warning: #fbbf24;
+  --color-warning-soft: rgba(251, 191, 36, 0.14);
+  --color-error: #f87171;
+  --color-error-soft: rgba(248, 113, 113, 0.15);
+  --color-info: #38bdf8;
+  --color-info-soft: rgba(56, 189, 248, 0.14);
+
+  --color-overlay: rgba(4, 7, 12, 0.68);
+  --color-focus-ring: rgba(91, 147, 255, 0.45);
+  --color-selection: rgba(91, 147, 255, 0.28);
+  --scrollbar-thumb: #39445a;
+  --scrollbar-thumb-hover: #4a5670;
+
+  --shadow-rgb: 0 0 0;
+  --shadow-xs: 0 1px 1px rgb(0 0 0 / 0.2);
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.3), 0 1px 3px rgb(0 0 0 / 0.22);
+  --shadow-md: 0 4px 12px rgb(0 0 0 / 0.36), 0 2px 4px rgb(0 0 0 / 0.24);
+  --shadow-lg: 0 14px 32px rgb(0 0 0 / 0.44), 0 4px 10px rgb(0 0 0 / 0.28);
+  --shadow-xl: 0 26px 60px rgb(0 0 0 / 0.56), 0 10px 22px rgb(0 0 0 / 0.32);
+}
+
+/* ---------- 跟随系统的深色主题（用户显式选浅色时禁用） ---------- */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+
+    --color-bg: #0e1117;
+    --color-bg-subtle: #131822;
+    --color-surface: #171c26;
+    --color-surface-2: #1c222e;
+    --color-surface-hover: #222a38;
+    --color-surface-active: #293244;
+    --color-border: #2a3242;
+    --color-border-strong: #3b4659;
+
+    --color-text: #e7ecf5;
+    --color-text-muted: #a3aebf;
+    --color-text-faint: #8a95a7;
+    --color-text-inverse: #0e1117;
+
+    --color-primary: #5b93ff;
+    --color-primary-hover: #7aa8ff;
+    --color-primary-active: #94b9ff;
+    --color-primary-soft: rgba(91, 147, 255, 0.16);
+    --color-primary-contrast: #08111f;
+
+    --color-accent: #fb7185;
+    --color-accent-soft: rgba(251, 113, 133, 0.16);
+
+    --color-success: #4ade80;
+    --color-success-soft: rgba(74, 222, 128, 0.14);
+    --color-warning: #fbbf24;
+    --color-warning-soft: rgba(251, 191, 36, 0.14);
+    --color-error: #f87171;
+    --color-error-soft: rgba(248, 113, 113, 0.15);
+    --color-info: #38bdf8;
+    --color-info-soft: rgba(56, 189, 248, 0.14);
+
+    --color-overlay: rgba(4, 7, 12, 0.68);
+    --color-focus-ring: rgba(91, 147, 255, 0.45);
+    --color-selection: rgba(91, 147, 255, 0.28);
+    --scrollbar-thumb: #39445a;
+    --scrollbar-thumb-hover: #4a5670;
+
+    --shadow-rgb: 0 0 0;
+    --shadow-xs: 0 1px 1px rgb(0 0 0 / 0.2);
+    --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.3), 0 1px 3px rgb(0 0 0 / 0.22);
+    --shadow-md: 0 4px 12px rgb(0 0 0 / 0.36), 0 2px 4px rgb(0 0 0 / 0.24);
+    --shadow-lg: 0 14px 32px rgb(0 0 0 / 0.44), 0 4px 10px rgb(0 0 0 / 0.28);
+    --shadow-xl: 0 26px 60px rgb(0 0 0 / 0.56), 0 10px 22px rgb(0 0 0 / 0.32);
+  }
+}
+
+/* 尊重“减少动态效果”的系统偏好 */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-fast: 0ms;
+    --duration-base: 0ms;
+    --duration-slow: 0ms;
+  }
+}
