@@ -27,10 +27,22 @@ def find_yt_dlp() -> str | None:
     return shutil.which("yt-dlp")
 
 
+def _extra_bin_dirs() -> list[Path]:
+    dirs = [get_state_dir() / "bin"]
+    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app_data:
+        dirs.append(Path(local_app_data) / "Microsoft" / "WinGet" / "Links")
+    return dirs
+
+
 def find_ffmpeg() -> str | None:
-    path = shutil.which("ffmpeg") or _in_directory(get_state_dir() / "bin", "ffmpeg")
+    path = shutil.which("ffmpeg")
     if path:
         return path
+    for directory in _extra_bin_dirs():
+        path = _in_directory(directory, "ffmpeg")
+        if path:
+            return path
     try:
         import imageio_ffmpeg
 
@@ -40,7 +52,14 @@ def find_ffmpeg() -> str | None:
 
 
 def find_ffprobe() -> str | None:
-    return shutil.which("ffprobe") or _in_directory(get_state_dir() / "bin", "ffprobe")
+    path = shutil.which("ffprobe")
+    if path:
+        return path
+    for directory in _extra_bin_dirs():
+        path = _in_directory(directory, "ffprobe")
+        if path:
+            return path
+    return None
 
 
 def find_js_runtime() -> tuple[str | None, str | None]:
