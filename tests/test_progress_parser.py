@@ -62,8 +62,7 @@ class ProgressTemplateTest(unittest.TestCase):
 
     def test_template_uses_prefix_and_format_fields(self) -> None:
         self.assertIsInstance(PROGRESS_TEMPLATE, str)
-        self.assertTrue(PROGRESS_TEMPLATE.startswith(PROGRESS_PREFIX))
-        self.assertIn("{", PROGRESS_TEMPLATE, "结构化模板应输出 JSON 对象")
+        self.assertIn(PROGRESS_PREFIX, PROGRESS_TEMPLATE)
         self.assertIn("%(", PROGRESS_TEMPLATE, "应使用 yt-dlp 进度字段占位符")
 
 

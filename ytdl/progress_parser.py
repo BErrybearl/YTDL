@@ -1,5 +1,6 @@
 """将 yt-dlp 的单行输出转换为进度、阶段或中文错误提示。"""
 
+import json
 import re
 
 from .contracts import TaskPhase
@@ -46,7 +47,35 @@ def _progress(status, percent, speed, eta, downloaded, total):
 def parse_line(line: str) -> dict | None:
     line = _ANSI.sub("", line).strip()
     if line.startswith(PROGRESS_PREFIX):
-        fields = line[len(PROGRESS_PREFIX):].split("|")
+        raw_body = line[len(PROGRESS_PREFIX):].strip()
+        if not raw_body:
+            return None
+        if raw_body.startswith("{"):
+            try:
+                data = json.loads(raw_body)
+            except ValueError:
+                return None
+            if not isinstance(data, dict):
+                return None
+            status = str(data.get("status") or "downloading")
+            count = _bytes(str(data.get("downloaded_bytes") or 0))
+            total = _bytes(str(data.get("total_bytes") or data.get("total_bytes_estimate") or 0))
+            if "progress" in data:
+                try:
+                    value = float(data["progress"])
+                except (TypeError, ValueError):
+                    value = 0.0
+            else:
+                value = 100.0 if status == "finished" else (100.0 * count / total if total else 0.0)
+            speed_raw = data.get("speed_text") or data.get("speed")
+            eta_raw = data.get("eta_text") or data.get("eta")
+            speed_str = "" if speed_raw in (None, "NA", "Unknown") else str(speed_raw)
+            eta_str = "" if eta_raw in (None, "NA", "Unknown") else str(eta_raw)
+            res = _progress(status, value, speed_str, eta_str, count, total)
+            if data.get("filename"):
+                res["output_path"] = str(data["filename"])
+            return res
+        fields = raw_body.split("|")
         if len(fields) != 7:
             return None
         status, percent, speed, eta, downloaded, exact, estimate = map(str.strip, fields)

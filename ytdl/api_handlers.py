@@ -449,7 +449,13 @@ class ApiHandler(BaseHTTPRequestHandler):
                         "ts": utc_now_iso(),
                     })
                     continue
-                self._sse_write(event.type, event.to_dict())
+                if isinstance(event, dict):
+                    event_type = str(event.get("type") or "message")
+                    event_payload = event
+                else:
+                    event_type = event.type
+                    event_payload = event.to_dict()
+                self._sse_write(event_type, event_payload)
         except (BrokenPipeError, ConnectionResetError, OSError):
             self.close_connection = True
         finally:
@@ -614,7 +620,12 @@ class ApiHandler(BaseHTTPRequestHandler):
         created = []
         if queue_items:
             try:
-                created = ctx.queue_manager.enqueue(queue_items)
+                enqueue_res = ctx.queue_manager.enqueue(queue_items)
+                if isinstance(enqueue_res, dict):
+                    created = list(enqueue_res.get("created", []))
+                    duplicates.extend(enqueue_res.get("duplicates", []))
+                else:
+                    created = list(enqueue_res)
             except ValueError as exc:
                 raise ApiError(400, str(exc) or "入队失败", "ENQUEUE_FAILED") from None
         self._send_json(200, {
