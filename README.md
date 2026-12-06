@@ -34,10 +34,10 @@ pwsh -NoProfile -File scripts/setup_env.ps1
 | 双击启动器 | 双击 `ytdl-app.pyw`（无黑窗，自动打开浏览器） |
 | 桌面图标 | `pwsh -NoProfile -File .\创建桌面快捷方式.ps1` 后双击桌面「YTDL 视频下载」 |
 | 命令行 | `python -m ytdl app`：启动并打开浏览器 |
-| 命令行 | `python -m ytdl web --port 8766 [--open]`：只启动服务，按需开浏览器 |
+| 命令行 | `python -m ytdl web --port 8767 [--open]`：只启动服务，按需开浏览器 |
 | 体检 | `python -m ytdl doctor`：打印依赖与状态目录报告 |
 
-默认地址 `http://127.0.0.1:8766/`。重复启动会复用已有实例并直接打开浏览器。
+默认地址 `http://127.0.0.1:8767/`（错开 BunkrDL 占用的 `8766`）。重复启动会复用已有实例并直接打开浏览器。
 
 ## 数据目录
 
@@ -66,7 +66,7 @@ YouTube 前端更新后，播放地址需要执行 JS 才能解出 nsig / 签名
 
 ## 常见问题
 
-- **端口被占用**：换端口 `python -m ytdl web --port 8767`，或关闭旧实例。
+- **端口被占用**：换端口 `python -m ytdl web --port 8768`，或关闭旧实例。
 - **双击无反应**：查看状态目录下的 `launcher.log`；体检用 `python -m ytdl doctor`。
 - **下载后没有声音 / 画面**：通常是 ffmpeg 缺失，重跑 `scripts/setup_env.ps1`。
 - **中文与空格路径**：程序使用标准库处理路径，下载目录可直接选中文路径。

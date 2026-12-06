@@ -8,7 +8,7 @@
 
 - 状态根目录：`get_state_dir()` 优先读取环境变量 `YTDL_HOME`，未设置时默认为 `~/.ytdl/`。
 - 目录内容：
-  - `config.toml`：用户配置（下载目录、并发数、代理、Cookie 方式、默认预设、默认命名模板等）。
+  - `config.toml`：用户配置（下载目录、并发数、代理、Cookie 方式、YouTube 客户端模式、默认预设、默认命名模板等）。
   - `ytdl.db`：SQLite（WAL 模式）状态库，保存任务队列、自定义预设、下载历史与运行态元数据。
   - `cookies.txt`：用户通过 WebUI 上传的 Netscape 格式 Cookie 文件（若选用文件模式）。
   - `server.lock.json`：单实例锁文件（记录 `pid`、`port`、`started_at`）。
@@ -20,7 +20,7 @@
 
 | 模块 | 必须导出的核心符号 |
 |---|---|
-| `ytdl/contracts.py` | `TaskStatus`, `TaskPhase`, `CookieMode`, `DownloadOptions`, `TaskRecord`, `Preset`, `HistoryRecord`, `ParsedMedia`, `FormatOption`, `EnvStatus`, `AppConfig`, `SSEEvent`, `DEFAULT_PORT = 8766`, `get_state_dir()`, `utc_now_iso()` |
+| `ytdl/contracts.py` | `TaskStatus`, `TaskPhase`, `CookieMode`, `DownloadOptions`, `TaskRecord`, `Preset`, `HistoryRecord`, `ParsedMedia`, `FormatOption`, `EnvStatus`, `AppConfig`, `SSEEvent`, `DEFAULT_PORT = 8767`（错开 BunkrDL 占用的 `8766`）, `get_state_dir()`, `utc_now_iso()` |
 | `ytdl/env_check.py` | `check_environment(yt_dlp_bin=None, ffmpeg_bin=None) -> EnvStatus`, `find_yt_dlp() -> str | None`, `find_ffmpeg() -> str | None`, `find_js_runtime() -> tuple[str | None, str | None]`, `upgrade_yt_dlp() -> dict` |
 | `ytdl/config.py` | `load_config(state_dir=None) -> AppConfig`, `save_config(cfg: AppConfig, state_dir=None) -> AppConfig`, `update_config(patch: dict, state_dir=None) -> AppConfig`, `validate_proxy_url(url: str) -> str` |
 | `ytdl/db.py` | `Database(db_path: Path)`: `init_schema()`, `create_task(task: TaskRecord) -> TaskRecord`, `get_task(task_id: str) -> TaskRecord | None`, `list_tasks(status=None, limit=200) -> list[TaskRecord]`, `update_task(task_id: str, **fields) -> TaskRecord | None`, `delete_task(task_id: str) -> bool`, `clear_finished_tasks() -> int`, `upsert_preset(preset: Preset) -> Preset`, `list_presets() -> list[Preset]`, `delete_preset(preset_id: str) -> bool`, `add_history(rec: HistoryRecord) -> HistoryRecord`, `list_history(query="", media_type="", limit=200, offset=0) -> tuple[list[HistoryRecord], int]`, `find_duplicate(extractor: str, video_id: str, media_key: str) -> HistoryRecord | None`, `get_history(history_id: str) -> HistoryRecord | None`, `delete_history(history_id: str) -> bool`, `get_meta(key: str, default=None)`, `set_meta(key: str, value: str)`, `close()` |
@@ -28,9 +28,29 @@
 | `ytdl/parser.py` | `normalize_url(raw: str) -> str`, `split_batch_urls(text: str) -> list[str]`, `parse_url(url: str, config: AppConfig, env: EnvStatus | None = None, runner=None) -> ParsedMedia`, `build_format_matrix(raw_formats: list[dict]) -> dict` |
 | `ytdl/cmd_builder.py` | `FORBIDDEN_FLAGS: set[str]`, `parse_extra_args(raw: str) -> list[str]`, `build_media_key(options: DownloadOptions) -> str`, `build_ytdlp_command(url: str, options: DownloadOptions, config: AppConfig, env: EnvStatus, output_dir: str | None = None) -> list[str]` |
 | `ytdl/progress_parser.py` | `PROGRESS_PREFIX = "__YTDL_PROG__:"`, `PROGRESS_TEMPLATE: str`, `parse_line(line: str) -> dict | None`, `diagnose_error(lines: list[str], exit_code: int) -> tuple[str, str]` |
-| `ytdl/queue_manager.py` | `EventBus`: `subscribe() -> queue.Queue`, `unsubscribe(q)`, `publish(event: SSEEvent)`；`QueueManager(db: Database, config_loader, env_checker, runner_factory=None)`: `start()`, `stop()`, `enqueue(items: list[dict]) -> list[TaskRecord]`, `pause_task(task_id: str) -> bool`, `resume_task(task_id: str) -> bool`, `cancel_task(task_id: str) -> bool`, `retry_task(task_id: str) -> bool`, `pause_all() -> None`, `resume_all() -> None`, `set_concurrency(n: int) -> int`, `get_logs(task_id: str, limit: int = 300) -> list[str]`, `get_summary() -> dict`, `subscribe_events()`, `unsubscribe_events(q)` |
+| `ytdl/queue_manager.py` | `EventBus`: `subscribe() -> queue.Queue`, `unsubscribe(q)`, `publish(event: SSEEvent)`；`QueueManager(db: Database, config_loader, env_checker, runner_factory=None)`: `start()`, `stop()`, `enqueue(items: list[dict]) -> dict[str, list]`（返回 `{"created": [TaskRecord], "duplicates": [{"url": str, "existing": HistoryRecord}]}`）, `pause_task(task_id: str) -> bool`, `resume_task(task_id: str) -> bool`, `cancel_task(task_id: str) -> bool`, `retry_task(task_id: str) -> bool`, `pause_all() -> None`, `resume_all() -> None`, `set_concurrency(n: int) -> int`, `get_logs(task_id: str, limit: int = 300) -> list[str]`, `get_summary() -> dict`, `subscribe_events()`, `unsubscribe_events(q)` |
 | `ytdl/file_ops.py` | `is_path_allowed(file_path: Path, allowed_roots: list[Path]) -> bool`, `open_in_explorer(file_path: Path) -> tuple[bool, str]`, `delete_local_file(file_path: Path, allowed_roots: list[Path]) -> tuple[bool, str]`, `inspect_file(file_path: Path) -> dict`, `parse_range_header(range_header: str | None, file_size: int) -> tuple[int, int] | None` |
 | `ytdl/server.py` & `ytdl/api_handlers.py` | `AppContext`, `create_server(host="127.0.0.1", port=DEFAULT_PORT, state_dir=None, runner_factory=None) -> tuple[ThreadingHTTPServer, AppContext]`, `run_web_server(port=DEFAULT_PORT, open_browser=False, state_dir=None) -> int`, `find_running_instance(state_dir=None) -> dict | None` |
+
+---
+
+## 2.1 `AppConfig` 字段（与 `ytdl/contracts.py` 一致）
+
+| 字段 | 默认值 | 说明 |
+|---|---|---|
+| `download_dir` | `~/Downloads/YTDL` | 下载根目录；为空时由 `__post_init__` 补齐 |
+| `concurrency` | `3` | 同时下载数，运行时限制在 1–8 |
+| `proxy` | `""` | HTTP/SOCKS 代理地址，空串为直连 |
+| `cookie_mode` | `"none"` | `none` / `browser` / `file`（`CookieMode`） |
+| `cookie_browser` | `"edge"` | 浏览器 Cookie 模式读取的浏览器名 |
+| `youtube_client` | `"default"` | YouTube 客户端模式：`default` / `android_vr` / `tv` / `ios` / `mweb` / `web_safari` / `web_embedded`；非 `default` 时解析与下载都追加 `--extractor-args youtube:player_client=<值>` |
+| `default_preset_id` | `"video_1080p_mp4"` | 解析结果默认选中的预设 |
+| `output_template` | `"%(title)s [%(id)s].%(ext)s"` | yt-dlp 输出文件名模板 |
+| `default_extra_args` | `""` | 新建任务时预填的额外参数；入队与下载前按 `FORBIDDEN_FLAGS` 与参数白名单校验，非法参数直接报错 |
+| `auto_dedup` | `true` | 入队时按 `extractor + video_id + media_key` 查历史去重 |
+| `theme` | `"system"` | `system` / `light` / `dark` |
+
+`youtube_client` 用于绕开 YouTube 的人机校验：先试 `default`，遇到「Sign in to confirm you're not a bot」时依次改试 `android_vr`、`tv` 等模式，并配合 Cookie 与代理。
 
 ---
 
