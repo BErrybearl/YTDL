@@ -95,6 +95,12 @@ class LocalServer(ThreadingHTTPServer):
         if ctx is None:
             return
         ctx.stopping.set()
+        notify_shutdown = getattr(ctx.queue_manager, "notify_shutdown", None)
+        if notify_shutdown is not None:
+            try:
+                notify_shutdown()
+            except Exception:
+                traceback.print_exc(file=sys.stderr)
         try:
             ctx.queue_manager.stop()
         except Exception:
