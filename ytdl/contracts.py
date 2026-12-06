@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 APP_VERSION = "0.1.0"
-DEFAULT_PORT = 8766
+DEFAULT_PORT = 8767
 MIN_CONCURRENCY = 1
 MAX_CONCURRENCY = 8
 DEFAULT_CONCURRENCY = 3

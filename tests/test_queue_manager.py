@@ -62,11 +62,15 @@ class QueueManagerTests(unittest.TestCase):
 
     # ------------------------------------------------------------ 测试工具
 
-    def start(self, runner) -> None:
-        """用假 runner 启动队列，并在用例结束时停止。"""
-        self.manager = QueueManager(
-            self.db, lambda: self.config, lambda: self.env, runner_factory=runner
+    def make_manager(self, runner=None, *, state_dir=None) -> QueueManager:
+        return QueueManager(
+            self.db, lambda: self.config, lambda: self.env, runner_factory=runner,
+            state_dir=state_dir,
         )
+
+    def start(self, runner, *, state_dir=None) -> None:
+        """用假 runner 启动队列，并在用例结束时停止。"""
+        self.manager = self.make_manager(runner, state_dir=state_dir)
         self.manager.start()
         self.addCleanup(self.stop_manager)
 
@@ -126,6 +130,7 @@ class QueueManagerTests(unittest.TestCase):
 
     def test_concurrent_scheduling_respects_limit(self):
         gate = threading.Event()
+        both_started = threading.Event()
         lock = threading.Lock()
         state = {"active": 0, "peak": 0}
 
@@ -133,6 +138,8 @@ class QueueManagerTests(unittest.TestCase):
             with lock:
                 state["active"] += 1
                 state["peak"] = max(state["peak"], state["active"])
+                if state["active"] == 2:
+                    both_started.set()
             try:
                 gate.wait(10)
                 self.write_output(on_line, cmd[-1].rsplit("/", 1)[-1] + ".mp4")
@@ -153,6 +160,7 @@ class QueueManagerTests(unittest.TestCase):
         )
         summary = self.manager.get_summary()
         self.assertEqual((summary["total"], summary["queued"]), (3, 1))
+        self.assertTrue(both_started.wait(5), "两个下载器应已实际进入 runner")
 
         gate.set()
         self.wait_until(
@@ -218,6 +226,135 @@ class QueueManagerTests(unittest.TestCase):
         self.assertTrue(any(line.startswith("[cmd]") for line in logs))
         self.assertIn("准备 下载", logs)
         self.assertTrue(any("下载完成" in line for line in logs))
+
+    def test_progress_throttles_db_writes_but_persists_phase_and_status_changes(self):
+        self.db.create_task(TaskRecord(
+            id="progress", url="https://example.invalid/progress", title="进度",
+            status="running", phase="fetching",
+        ))
+        manager = self.make_manager()
+        manager.get_summary()
+        events = manager.subscribe_events()
+        with (
+            patch("ytdl.queue_manager.time.monotonic", return_value=10.0) as clock,
+            patch.object(self.db, "update_task", wraps=self.db.update_task) as update,
+        ):
+            manager._apply_progress("progress", {"status": "downloading", "progress": 10})
+            for percent in (20, 30, 40):
+                manager._apply_progress("progress", {"status": "downloading", "progress": percent})
+            self.assertEqual(update.call_count, 1)
+            self.assertEqual(self.db.get_task("progress").progress, 10)
+            self.assertEqual(manager._tasks["progress"].progress, 40)
+            self.assertEqual(events.get_nowait()["payload"]["progress"], 10)
+            self.assertTrue(events.empty())
+
+            manager._apply_progress("progress", {"phase": "downloading"})
+            self.assertEqual(update.call_count, 2)
+            task = self.db.get_task("progress")
+            self.assertEqual((task.phase, task.progress), ("downloading", 40))
+
+            manager._apply_progress("progress", {"status": "finished", "progress": 100})
+            self.assertEqual(update.call_count, 3)
+            task = self.db.get_task("progress")
+            self.assertEqual((task.status, task.progress), ("running", 100))
+
+            clock.return_value = 11.0
+            manager._apply_progress("progress", {"status": "finished", "total_bytes": 1000})
+            self.assertEqual(update.call_count, 4)
+            self.assertEqual(self.db.get_task("progress").total_bytes, 1000)
+
+    def test_delete_task_removes_persisted_and_cached_state(self):
+        manager = self.make_manager()
+        task, = manager.enqueue([{"url": "https://example.invalid/delete"}])["created"]
+        manager._append_log(task.id, "待删除日志")
+        manager._last_emit[task.id] = 1.0
+        manager._last_progress_status[task.id] = "downloading"
+        self.assertEqual(manager.get_summary()["total"], 1)
+        events = manager.subscribe_events()
+
+        self.assertTrue(manager.delete_task(task.id))
+        self.assertIsNone(self.db.get_task(task.id))
+        self.assertNotIn(task.id, manager._tasks)
+        self.assertNotIn(task.id, manager._logs)
+        self.assertNotIn(task.id, manager._last_emit)
+        self.assertNotIn(task.id, manager._last_progress_status)
+        manager._append_log(task.id, "延迟日志")
+        self.assertNotIn(task.id, manager._logs)
+        self.assertEqual(manager.get_summary()["total"], 0)
+        event = events.get_nowait()
+        self.assertEqual((event["type"], event["payload"]["total"]), ("queue_summary", 0))
+        self.assertFalse(manager.delete_task(task.id))
+
+    def test_delete_task_rejects_running_task(self):
+        def runner(cmd, on_line, cancel_event):
+            cancel_event.wait(10)
+            return 1
+
+        self.start(runner)
+        task = self.enqueue_one("https://example.invalid/running")
+        self.wait_status(task.id, "running")
+
+        with self.assertRaisesRegex(ValueError, "任务正在运行，无法删除"):
+            self.manager.delete_task(task.id)
+        self.assertEqual(self.db.get_task(task.id).status, "running")
+        self.assertIn(task.id, self.manager._tasks)
+        self.assertEqual(self.manager.get_summary()["running"], 1)
+
+    def test_clear_finished_tasks_removes_terminal_state_and_preserves_active_tasks(self):
+        terminal = {"completed", "failed", "cancelled"}
+        active = {"queued", "running", "paused"}
+        for status in terminal | active:
+            self.db.create_task(TaskRecord(
+                id=status, url=f"https://example.invalid/{status}", title=status, status=status,
+            ))
+        manager = self.make_manager()
+        self.assertEqual(manager.get_summary()["total"], 6)
+        for status in terminal | active:
+            manager._append_log(status, f"{status} 日志")
+            manager._last_emit[status] = 1.0
+        events = manager.subscribe_events()
+
+        self.assertEqual(manager.clear_finished_tasks(), 3)
+        self.assertEqual({task.id for task in self.db.list_tasks()}, active)
+        self.assertEqual(set(manager._tasks), active)
+        self.assertEqual(set(manager._logs), active)
+        self.assertEqual(set(manager._last_emit), active)
+        summary = manager.get_summary()
+        self.assertEqual(summary["total"], 3)
+        for status in terminal:
+            self.assertEqual(summary[status], 0)
+        event = events.get_nowait()
+        self.assertEqual((event["type"], event["payload"]), ("queue_summary", summary))
+        self.assertEqual(manager.clear_finished_tasks(), 0)
+
+    def test_notify_shutdown_pushes_sentinel_to_all_subscribers(self):
+        manager = self.make_manager()
+        subscribers = [manager.subscribe_events(), manager.subscribe_events()]
+
+        manager.notify_shutdown()
+
+        for subscriber in subscribers:
+            event = subscriber.get_nowait()
+            self.assertEqual((event["type"], event["payload"]), ("shutdown", {}))
+
+    def test_command_builder_receives_state_dir_when_supported(self):
+        calls = []
+        custom_state = self.state_dir / "独立 状态"
+
+        def build_command(url, options, config, env, output_dir=None, *, state_dir=None):
+            calls.append((output_dir, state_dir))
+            return ["yt-dlp", url]
+
+        def runner(cmd, on_line, cancel_event):
+            self.write_output(on_line, "状态目录.mp4")
+            return 0
+
+        with patch("ytdl.queue_manager.build_ytdlp_command", build_command):
+            self.start(runner, state_dir=custom_state)
+            task = self.enqueue_one("https://example.invalid/state-dir")
+            self.wait_status(task.id, "completed")
+
+        self.assertEqual(calls, [(str(self.download_dir), custom_state)])
 
     def test_pause_and_resume_task(self):
         release = threading.Event()

@@ -8,10 +8,12 @@
 - ``task_log``：payload 为 ``{"task_id": str, "lines": [str]}``（每条日志一帧）
 - ``queue_summary``：payload 为 ``get_summary()`` 的返回值
 - ``history_added``：payload 为 ``HistoryRecord.to_dict()``
+- ``shutdown``：唤醒等待事件的 SSE 订阅者，payload 为空字典
 """
 
 from __future__ import annotations
 
+import inspect
 import os
 import queue
 import re
@@ -34,6 +36,7 @@ from ytdl.contracts import (
     TaskPhase,
     TaskRecord,
     TaskStatus,
+    get_state_dir,
     utc_now_iso,
 )
 from ytdl.progress_parser import PROGRESS_PREFIX, diagnose_error, parse_line
@@ -264,6 +267,7 @@ class QueueManager:
     - ``env_checker``：无参可调用对象，返回 ``EnvStatus``。
     - ``runner_factory``：可选，签名 ``(cmd, on_line, cancel_event) -> int``，
       返回退出码；不传时使用内置的 subprocess 实现，便于单测注入假 runner。
+    - ``state_dir``：可选，状态目录；默认采用 ``get_state_dir()``。
 
     线程模型：一个调度线程按并发上限派发任务，每个任务一个工作线程；
     所有共享状态由 ``self._cond``（可重入锁）保护，数据库调用统一走
@@ -278,8 +282,11 @@ class QueueManager:
         runner_factory: (
             Callable[[list[str], Callable[[str], None], threading.Event], int] | None
         ) = None,
+        *,
+        state_dir: Path | None = None,
     ) -> None:
         self._db = db
+        self._state_dir = state_dir if state_dir is not None else get_state_dir()
         self._config_loader = config_loader
         self._env_checker = env_checker
         self._runner_factory = runner_factory or self._default_runner
@@ -295,6 +302,7 @@ class QueueManager:
         self._cancel_events: dict[str, threading.Event] = {}
         self._workers: dict[str, threading.Thread] = {}
         self._last_emit: dict[str, float] = {}
+        self._last_progress_status: dict[str, str] = {}
         # 每次派发递增的代次，避免「暂停后立即恢复」时旧线程覆盖新运行的状态
         self._attempt_seq = 0
         self._attempts: dict[str, int] = {}
@@ -357,6 +365,7 @@ class QueueManager:
                 if record.status == TaskStatus.RUNNING.value
             ]
             self._cond.notify_all()
+        self.notify_shutdown()
 
         for task_id in running_ids:
             self._kill_running(task_id)
@@ -421,14 +430,14 @@ class QueueManager:
                 duplicates.append({"url": record.url, "existing": existing})
                 continue
 
-            with self._db_lock:
-                saved = self._db.create_task(record)
             with self._cond:
+                with self._db_lock:
+                    saved = self._db.create_task(record)
                 self._tasks[saved.id] = saved
                 self._logs.setdefault(saved.id, deque(maxlen=MAX_LOG_LINES))
                 self._cond.notify_all()
+                self._publish_task(saved)
             created.append(saved)
-            self._publish_task(saved)
 
         if created:
             self._publish_summary()
@@ -549,7 +558,45 @@ class QueueManager:
         self._publish_summary()
         return True
 
+    def delete_task(self, task_id: str) -> bool:
+        """删除非运行任务；任务不存在时返回 False。"""
+        with self._cond, self._db_lock:
+            record = self._tasks.get(task_id) or self._db.get_task(task_id)
+            if record is None:
+                return False
+            if record.status == TaskStatus.RUNNING.value:
+                raise ValueError("任务正在运行，无法删除")
+            removed = self._db.delete_task(task_id)
+            proc = self._forget_task_locked(task_id)
+            self._publish_summary()
+        _terminate_process(proc)
+        return removed
+
     # ------------------------------------------------------------------ 队列级控制
+    def clear_finished_tasks(self) -> int:
+        """清理已完成、失败和已取消的任务，返回删除的记录数。"""
+        finished_statuses = (
+            TaskStatus.COMPLETED.value, TaskStatus.FAILED.value, TaskStatus.CANCELLED.value,
+        )
+        procs = []
+        try:
+            with self._cond, self._db_lock:
+                cleared = self._db.clear_finished_tasks()
+                for record in list(self._tasks.values()):
+                    if record.status in finished_statuses and self._db.get_task(record.id) is None:
+                        procs.append(self._forget_task_locked(record.id))
+
+                # 现有数据库批量接口仅覆盖 completed 和 cancelled。
+                for record in self._db.list_tasks(status=TaskStatus.FAILED.value, limit=-1):
+                    if self._db.delete_task(record.id):
+                        cleared += 1
+                        procs.append(self._forget_task_locked(record.id))
+        finally:
+            for proc in procs:
+                _terminate_process(proc)
+            self._publish_summary()
+        return cleared
+
     def pause_all(self) -> None:
         """暂停全部排队/运行中的任务，并置全局暂停标志。"""
         with self._cond:
@@ -628,6 +675,10 @@ class QueueManager:
         """取消订阅。"""
         self._bus.unsubscribe(subscriber)
 
+    def notify_shutdown(self) -> None:
+        """广播关闭哨兵，唤醒阻塞于事件队列的 SSE 线程。"""
+        self._bus.publish(SSEEvent("shutdown", {}))
+
     # ------------------------------------------------------------------ 调度线程
     def _scheduler_loop(self) -> None:
         """按并发上限派发 queued 任务，直到 stop() 或 start() 状态被清除。"""
@@ -636,13 +687,12 @@ class QueueManager:
                 if self._stop_event.is_set() or not self._running:
                     return
                 picked = self._pick_tasks_locked()
-                snapshots = [record.to_dict() for record in picked]
+                for record in picked:
+                    self._publish_task(record)
                 self._workers = {k: v for k, v in self._workers.items() if v.is_alive()}
-            for record_snapshot in snapshots:
-                self._start_worker(record_snapshot["id"])
-            for snapshot in snapshots:
-                self._bus.publish(SSEEvent("task_updated", snapshot))
-            if snapshots:
+            for record in picked:
+                self._start_worker(record.id)
+            if picked:
                 self._publish_summary()
             with self._cond:
                 if self._stop_event.is_set() or not self._running:
@@ -727,7 +777,10 @@ class QueueManager:
             config = self._config_loader()
             env = self._env_checker()
             output_dir = options.output_dir or getattr(config, "download_dir", "") or ""
-            command = build_ytdlp_command(url, options, config, env, output_dir=output_dir or None)
+            kwargs: dict[str, Any] = {"output_dir": output_dir or None}
+            if "state_dir" in inspect.signature(build_ytdlp_command).parameters:
+                kwargs["state_dir"] = self._state_dir
+            command = build_ytdlp_command(url, options, config, env, **kwargs)
             self._append_log(task_id, f"[cmd] {' '.join(command)}")
             self._advance_task_phase(task_id, TaskPhase.FETCHING.value)
             runner = self._runner_factory(
@@ -780,68 +833,75 @@ class QueueManager:
                 fields["phase"] = record.phase
             if not fields:
                 return
-        self._save(task_id, **fields)
+            self._save(task_id, **fields)
 
     def _apply_progress(self, task_id: str, data: dict) -> None:
         """应用 yt-dlp 结构化进度；按 PROGRESS_MIN_INTERVAL 节流落库与推送。"""
         if not isinstance(data, dict):
             return
-        now = time.monotonic()
-        publish = False
-        snapshot: dict | None = None
-        fields: dict[str, Any] = {}
         with self._cond:
             record = self._tasks.get(task_id)
-            if record is None:
+            if record is None or record.status != TaskStatus.RUNNING.value:
                 return
 
             progress = _to_float(data.get("progress", data.get("percent")))
             if progress is not None:
                 record.progress = round(max(0.0, min(100.0, progress)), 2)
-                fields["progress"] = record.progress
 
             downloaded = _to_int(data.get("downloaded_bytes", data.get("downloaded")))
             if downloaded is not None:
                 record.downloaded_bytes = max(0, downloaded)
-                fields["downloaded_bytes"] = record.downloaded_bytes
 
             total = _to_int(data.get("total_bytes", data.get("total")))
             if total is not None:
                 record.total_bytes = max(0, total)
-                fields["total_bytes"] = record.total_bytes
 
             speed = data.get("speed_text", data.get("speed"))
             if isinstance(speed, (int, float)):
                 record.speed_text = _format_speed(float(speed))
             elif speed:
                 record.speed_text = str(speed)
-            if "speed_text" in fields or speed is not None:
-                fields["speed_text"] = record.speed_text
 
             eta = data.get("eta_text", data.get("eta"))
             if isinstance(eta, (int, float)):
                 record.eta_text = _format_eta(float(eta))
             elif eta:
                 record.eta_text = str(eta)
-            if eta is not None:
-                fields["eta_text"] = record.eta_text
 
             phase = data.get("phase")
-            if isinstance(phase, str) and _advance_phase(record, phase):
-                fields["phase"] = record.phase
+            phase_changed = isinstance(phase, str) and _advance_phase(record, phase)
+            # yt-dlp 的 downloading/finished 状态独立于队列任务的 running 状态。
+            status = data.get("status")
+            status_changed = (
+                isinstance(status, str) and status != self._last_progress_status.get(task_id)
+            )
+            if status_changed:
+                self._last_progress_status[task_id] = status
 
-            if not fields:
+            if not (phase_changed or status_changed or any(
+                value is not None for value in (progress, downloaded, total, speed, eta)
+            )):
                 return
+            now = time.monotonic()
             record.updated_at = utc_now_iso()
-            fields["updated_at"] = record.updated_at
-            if now - self._last_emit.get(task_id, 0.0) >= PROGRESS_MIN_INTERVAL:
+            last_emit = self._last_emit.get(task_id)
+            publish = (
+                phase_changed or status_changed or last_emit is None
+                or now - last_emit >= PROGRESS_MIN_INTERVAL
+            )
+            if publish:
                 self._last_emit[task_id] = now
-                publish = True
-                snapshot = record.to_dict()
-
-        self._try_db_update(task_id, **fields)
-        if publish and snapshot is not None:
-            self._bus.publish(SSEEvent("task_updated", snapshot))
+                self._try_db_update(
+                    task_id,
+                    progress=record.progress,
+                    downloaded_bytes=record.downloaded_bytes,
+                    total_bytes=record.total_bytes,
+                    speed_text=record.speed_text,
+                    eta_text=record.eta_text,
+                    phase=record.phase,
+                    updated_at=record.updated_at,
+                )
+                self._publish_task(record)
 
     # ------------------------------------------------------------------ 收尾
     def _finish_task(
@@ -1021,6 +1081,7 @@ class QueueManager:
                 self._workers.pop(task_id, None)
                 self._cancel_events.pop(task_id, None)
                 self._last_emit.pop(task_id, None)
+                self._last_progress_status.pop(task_id, None)
         self._unregister_proc(task_id, attempt)
 
     # ------------------------------------------------------------------ 默认 runner
@@ -1095,6 +1156,20 @@ class QueueManager:
             self._tasks[record.id] = record
             self._logs.setdefault(record.id, deque(maxlen=MAX_LOG_LINES))
 
+    def _forget_task_locked(self, task_id: str) -> Any:
+        """移除已删除任务的缓存；返回可能仍需终止的子进程。"""
+        self._tasks.pop(task_id, None)
+        self._logs.pop(task_id, None)
+        self._last_emit.pop(task_id, None)
+        self._last_progress_status.pop(task_id, None)
+        self._attempts.pop(task_id, None)
+        self._workers.pop(task_id, None)
+        cancel_event = self._cancel_events.pop(task_id, None)
+        if cancel_event is not None:
+            cancel_event.set()
+        entry = self._procs.pop(task_id, None)
+        return entry[1] if entry is not None else None
+
     def _summary_locked(self) -> dict:
         """在锁内统计队列概况。"""
         counts = {key: 0 for key in STATUS_KEYS}
@@ -1116,14 +1191,12 @@ class QueueManager:
             record = self._tasks.get(task_id)
             if record is None:
                 return
+            fields["updated_at"] = utc_now_iso()
+            with self._db_lock:
+                self._db.update_task(task_id, **fields)
             for key, value in fields.items():
                 setattr(record, key, value)
-            record.updated_at = utc_now_iso()
-            fields["updated_at"] = record.updated_at
-            snapshot = record.to_dict()
-        with self._db_lock:
-            self._db.update_task(task_id, **fields)
-        self._bus.publish(SSEEvent("task_updated", snapshot))
+            self._publish_task(record)
 
     def _advance_task_phase(self, task_id: str, phase: str) -> None:
         """按阶段顺序推进任务阶段。"""
@@ -1131,14 +1204,16 @@ class QueueManager:
             record = self._tasks.get(task_id)
             if record is None or not _advance_phase(record, phase):
                 return
-        self._save(task_id, phase=phase)
+            self._save(task_id, phase=phase)
 
     def _append_log(self, task_id: str, line: str) -> None:
         """写入任务环形日志缓冲并推送 task_log 事件。"""
         with self._cond:
+            if task_id not in self._tasks:
+                return
             buffer = self._logs.setdefault(task_id, deque(maxlen=MAX_LOG_LINES))
             buffer.append(line)
-        self._bus.publish(SSEEvent("task_log", {"task_id": task_id, "lines": [line]}))
+            self._bus.publish(SSEEvent("task_log", {"task_id": task_id, "lines": [line]}))
 
     def _append_log_batch(self, task_ids: list[str], line: str) -> None:
         """给一批任务写同一条提示日志。"""
@@ -1151,7 +1226,8 @@ class QueueManager:
 
     def _publish_summary(self) -> None:
         """推送队列概况。"""
-        self._bus.publish(SSEEvent("queue_summary", self.get_summary()))
+        with self._cond:
+            self._bus.publish(SSEEvent("queue_summary", self.get_summary()))
 
     def _kill_running(self, task_id: str) -> None:
         """请求取消并终止任务的子进程。"""
@@ -1168,7 +1244,8 @@ class QueueManager:
         if not task_id:
             return
         with self._cond:
-            self._procs[task_id] = (attempt, proc)
+            if self._attempts.get(task_id) == attempt:
+                self._procs[task_id] = (attempt, proc)
 
     def _unregister_proc(self, task_id: str, attempt: int) -> None:
         """注销子进程登记（仅当前代次）。"""
