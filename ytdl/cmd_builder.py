@@ -3,7 +3,9 @@
 import hashlib
 import json
 import shlex
+from pathlib import Path
 
+from . import presets
 from .contracts import AppConfig, CookieMode, DownloadOptions, EnvStatus, get_state_dir
 
 
@@ -107,25 +109,35 @@ def build_media_key(options: DownloadOptions) -> str:
 
 
 def build_ytdlp_command(url: str, options: DownloadOptions, config: AppConfig,
-                        env: EnvStatus, output_dir: str | None = None) -> list[str]:
+                        env: EnvStatus, output_dir: str | None = None,
+                        state_dir: Path | None = None) -> list[str]:
     from .progress_parser import PROGRESS_TEMPLATE
+
+    template = options.output_template
+    if template is not None:
+        valid, message = presets.validate_output_template(template)
+        if not valid:
+            raise ValueError(message)
 
     args = [env.yt_dlp_path or "yt-dlp", "--ignore-config", "--newline", "--no-colors",
             "--progress", "--progress-template", PROGRESS_TEMPLATE]
     if env.js_runtime:
-        args += ["--js-runtimes", env.js_runtime]
+        runtime = env.js_runtime
+        if env.js_runtime_path:
+            runtime = f"{runtime}:{env.js_runtime_path}"
+        args += ["--js-runtimes", runtime]
     if env.ffmpeg_path:
         args += ["--ffmpeg-location", env.ffmpeg_path]
     if config.cookie_mode == CookieMode.BROWSER:
         args += ["--cookies-from-browser", config.cookie_browser]
     elif config.cookie_mode == CookieMode.FILE:
-        args += ["--cookies", str(get_state_dir() / "cookies.txt")]
+        args += ["--cookies", str((state_dir or get_state_dir()) / "cookies.txt")]
     if config.proxy:
         args += ["--proxy", config.proxy]
     if getattr(config, "youtube_client", "default") not in ("", "default"):
         args += ["--extractor-args", f"youtube:player_client={config.youtube_client}"]
     args += _media_args(options)
     args += ["-P", output_dir or options.output_dir or config.download_dir,
-             "-o", options.output_template or config.output_template]
+             "-o", template if template is not None else config.output_template]
     return (args + parse_extra_args(config.default_extra_args)
             + parse_extra_args(options.extra_args) + ["--", url])

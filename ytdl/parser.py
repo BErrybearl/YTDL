@@ -3,6 +3,7 @@
 import json
 import shutil
 import subprocess
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from .contracts import (
@@ -10,6 +11,10 @@ from .contracts import (
     get_state_dir,
 )
 from .progress_parser import diagnose_error
+
+
+class ParseError(RuntimeError):
+    """解析媒体链接时发生的运行错误。"""
 
 
 def normalize_url(raw: str) -> str:
@@ -58,7 +63,13 @@ def build_format_matrix(raw_formats: list[dict]) -> dict:
 
 
 def _run(argv):
-    result = subprocess.run(argv, capture_output=True, encoding="utf-8", errors="replace")
+    try:
+        result = subprocess.run(
+            argv, capture_output=True, encoding="utf-8", errors="replace", timeout=60,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ParseError("yt-dlp 解析超时（60 秒）") from exc
     return result.returncode, result.stdout, result.stderr
 
 
@@ -74,7 +85,8 @@ def _duration(item):
     return int(value) if value is not None else None
 
 
-def parse_url(url: str, config: AppConfig, env: EnvStatus | None = None, runner=None) -> ParsedMedia:
+def parse_url(url: str, config: AppConfig, env: EnvStatus | None = None, runner=None,
+              state_dir: Path | None = None) -> ParsedMedia:
     url = normalize_url(url)
     binary = (env.yt_dlp_path if env else None) or "yt-dlp"
     argv = [binary, "--ignore-config", "--dump-single-json", "--no-warnings", "--flat-playlist",
@@ -84,7 +96,7 @@ def parse_url(url: str, config: AppConfig, env: EnvStatus | None = None, runner=
     if getattr(config, "youtube_client", "default") not in ("", "default"):
         argv.extend(["--extractor-args", f"youtube:player_client={config.youtube_client}"])
     if config.cookie_mode == CookieMode.FILE:
-        argv.extend(["--cookies", str(get_state_dir() / "cookies.txt")])
+        argv.extend(["--cookies", str((state_dir or get_state_dir()) / "cookies.txt")])
     elif config.cookie_mode == CookieMode.BROWSER:
         argv.extend(["--cookies-from-browser", config.cookie_browser])
     runtime = env.js_runtime if env else next((r for r in ("deno", "node") if shutil.which(r)), None)
