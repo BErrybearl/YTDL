@@ -40,7 +40,11 @@ class AppContext:
         try:
             self.db.init_schema()
             self.queue_manager = QueueManager(
-                self.db, self.get_config, self.get_env, runner_factory=runner_factory
+                self.db,
+                self.get_config,
+                self.get_env,
+                runner_factory=runner_factory,
+                state_dir=self.state_dir,
             )
         except BaseException:
             self.db.close()
