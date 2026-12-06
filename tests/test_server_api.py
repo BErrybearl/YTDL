@@ -7,6 +7,8 @@
 import http.client
 import json
 import os
+import platform
+import queue
 import threading
 import time
 import unittest
@@ -15,7 +17,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from ytdl import config as config_module
-from ytdl.contracts import AppConfig, HistoryRecord, get_state_dir
+from ytdl.contracts import AppConfig, EnvStatus, HistoryRecord, ParsedMedia, get_state_dir
 from ytdl.server import create_server
 
 
@@ -26,6 +28,8 @@ class ServerApiTests(unittest.TestCase):
         # 临时目录名带中文与空格，验证路径兼容性。
         tmp = self.enterContext(TemporaryDirectory(prefix="YTDL 接口 测试 "))
         self.enterContext(patch.dict(os.environ, {"YTDL_HOME": tmp}))
+        env = EnvStatus(python_version=platform.python_version(), yt_dlp_found=True)
+        self.enterContext(patch("ytdl.env_check.check_environment", return_value=env))
         self.state_dir = get_state_dir()
         self.download_dir = self.state_dir / "下载 目录"
         self.download_dir.mkdir(parents=True)
@@ -73,9 +77,11 @@ class ServerApiTests(unittest.TestCase):
         try:
             data = None
             merged = dict(headers or {})
-            if body is not None:
+            if isinstance(body, bytes):
+                data = body
+            elif body is not None:
                 data = json.dumps(body, ensure_ascii=False).encode("utf-8")
-                merged["Content-Type"] = "application/json; charset=utf-8"
+                merged.setdefault("Content-Type", "application/json; charset=utf-8")
             conn.request(method, path, body=data, headers=merged)
             response = conn.getresponse()
             return response.status, dict(response.getheaders()), response.read()
@@ -123,6 +129,45 @@ class ServerApiTests(unittest.TestCase):
         self.wait_api(check, f"日志应包含：{text}")
 
     # ------------------------------------------------------------ 用例
+
+    def test_request_security_headers(self):
+        rejected = [
+            ("GET", "/api/health", {"Host": "example.invalid"}),
+            ("GET", "/api/health", {"Host": f"localhost:{self.port + 1}"}),
+            ("POST", "/api/queue/pause-all", {"Origin": "https://example.invalid"}),
+            ("POST", "/api/queue/pause-all", {"Origin": f"http://localhost:{self.port + 1}"}),
+            ("POST", "/api/queue/pause-all", {"Sec-Fetch-Site": "cross-site"}),
+            ("PUT", "/api/settings", {"Origin": "null"}),
+            ("PATCH", "/api/settings", {"Sec-Fetch-Site": "cross-site"}),
+            ("DELETE", "/api/cookies", {"Origin": "https://example.invalid"}),
+        ]
+        for method, path, headers in rejected:
+            with self.subTest(method=method, headers=headers):
+                status, _, _ = self.request(method, path, headers=headers)
+                self.assertEqual(status, 403)
+        self.assertFalse(self.ctx.queue_manager.get_summary()["paused_all"])
+
+        for host in ("127.0.0.1", "localhost"):
+            with self.subTest(host=host):
+                status, _, _ = self.request("GET", "/api/health", headers={"Host": host})
+                self.assertEqual(status, 200)
+                status, _, _ = self.request("POST", "/api/queue/pause-all", headers={
+                    "Host": f"{host}:{self.port}",
+                    "Origin": f"http://{host}:{self.port}",
+                    "Sec-Fetch-Site": "same-origin",
+                })
+                self.assertEqual(status, 200)
+
+    def test_json_request_requires_json_content_type(self):
+        for headers in ({}, {"Content-Type": "text/plain"}):
+            with self.subTest(headers=headers):
+                status, _, _ = self.request(
+                    "PUT", "/api/settings", b'{"concurrency": 3}', headers=headers
+                )
+                self.assertEqual(status, 415)
+        self.assertEqual(self.ctx.get_config().concurrency, 2)
+        status, _ = self.json_request("PUT", "/api/settings", {"concurrency": 3})
+        self.assertEqual(status, 200)
 
     def test_health_and_settings(self):
         status, data = self.json_request("GET", "/api/health")
@@ -203,6 +248,8 @@ class ServerApiTests(unittest.TestCase):
         self.assertIn(task["status"], {"queued", "running"})
 
         self.wait_task_status(task["id"], "running")
+        status, data = self.json_request("DELETE", f"/api/tasks/{task['id']}")
+        self.assertEqual((status, data["code"]), (409, "TASK_RUNNING"))
         status, data = self.json_request("GET", "/api/tasks")
         self.assertEqual(len(data["tasks"]), 1)
         self.assertEqual(data["summary"]["total"], 1)
@@ -254,6 +301,74 @@ class ServerApiTests(unittest.TestCase):
         status, data = self.json_request("POST", "/api/queue/clear-finished")
         self.assertEqual((status, data["removed"]), (200, 1))
         self.assertEqual(self.get_tasks(), [])
+
+    def test_create_tasks_validates_options(self):
+        output_file = self.download_dir / "文件.txt"
+        output_file.touch()
+        cases = [
+            ({"output_template": "../%(title)s.%(ext)s"}, "INVALID_OUTPUT_TEMPLATE"),
+            ({"extra_args": "--limit-rate"}, "INVALID_OPTIONS"),
+            ({"extra_args": []}, "INVALID_OPTIONS"),
+            ({"output_dir": str(self.download_dir / "..")}, "INVALID_OUTPUT_DIR"),
+            ({"output_dir": str(self.download_dir / "不存在")}, "INVALID_OUTPUT_DIR"),
+            ({"output_dir": str(output_file)}, "INVALID_OUTPUT_DIR"),
+        ]
+        item = {"url": "https://example.invalid/video"}
+        for options, error_code in cases:
+            with self.subTest(options=options):
+                status, data = self.json_request(
+                    "POST", "/api/tasks", {"items": [{**item, "options": options}]}
+                )
+                self.assertEqual((status, data["code"]), (400, error_code))
+        self.assertEqual(self.get_tasks(), [])
+
+        child_dir = self.download_dir / "子目录"
+        child_dir.mkdir()
+        for output_dir in (self.download_dir, child_dir):
+            with self.subTest(output_dir=output_dir):
+                options = {
+                    "output_dir": str(output_dir),
+                    "output_template": "%(title)s.%(ext)s",
+                    "extra_args": "--limit-rate 1M",
+                }
+                status, data = self.json_request(
+                    "POST", "/api/tasks", {"items": [{**item, "options": options}]}
+                )
+                self.assertEqual(status, 200)
+                self.assertEqual(data["created"][0]["options"]["output_dir"], str(output_dir.resolve()))
+
+    def test_delete_and_clear_delegate_to_queue_manager(self):
+        manager = self.ctx.queue_manager
+        with patch.object(manager, "delete_task", create=True) as delete_task:
+            delete_task.side_effect = [True, False, ValueError("任务正在运行")]
+            for expected in (200, 404, 409):
+                status, _ = self.json_request("DELETE", "/api/tasks/test-task")
+                self.assertEqual(status, expected)
+            self.assertEqual(delete_task.call_count, 3)
+            delete_task.assert_called_with("test-task")
+        with patch.object(manager, "clear_finished_tasks", return_value=2, create=True) as clear:
+            status, data = self.json_request("POST", "/api/queue/clear-finished")
+            self.assertEqual((status, data["removed"]), (200, 2))
+            clear.assert_called_once_with()
+
+    def test_parse_uses_context_state_dir_when_supported(self):
+        state_dirs = []
+
+        def parse_legacy(url, cfg, env):
+            return ParsedMedia(url=url, kind="video")
+
+        def parse_with_state_dir(url, cfg, env, *, state_dir):
+            state_dirs.append(state_dir)
+            return parse_legacy(url, cfg, env)
+
+        url = "https://example.invalid/video"
+        for parse in (parse_legacy, parse_with_state_dir):
+            with self.subTest(parse=parse.__name__), patch("ytdl.parser.parse_url", parse):
+                status, data = self.json_request("POST", "/api/parse", {"url": url})
+                self.assertEqual(status, 200)
+                self.assertEqual(data["errors"], [])
+                self.assertEqual([item["url"] for item in data["items"]], [url])
+        self.assertEqual(state_dirs, [self.state_dir])
 
     def test_cookies_upload_and_delete(self):
         content = "# Netscape HTTP Cookie File\n.example.invalid\tTRUE\t/\tFALSE\t0\tk\tv\n"
@@ -335,6 +450,13 @@ class ServerApiTests(unittest.TestCase):
         )
         self.assertEqual((status, payload), (206, b"89"))
 
+        for range_header in ("bytes=10-", "bytes=5-2", "bytes=bad", ""):
+            with self.subTest(range_header=range_header):
+                status, headers, payload = self.request(
+                    "GET", "/api/files/h1/preview", headers={"Range": range_header}
+                )
+                self.assertEqual((status, headers.get("Content-Range"), payload), (416, "bytes */10", b""))
+
         # 下载目录之外的文件拒绝预览
         status, data = self.json_request("GET", "/api/files/h3/preview")
         self.assertEqual((status, data["code"]), (403, "FILE_NOT_ALLOWED"))
@@ -370,6 +492,34 @@ class ServerApiTests(unittest.TestCase):
         self.assertIsInstance(payload["payload"]["tasks"], list)
         self.assertIn("summary", payload["payload"])
         self.assertIsInstance(payload["payload"]["paused_all"], bool)
+
+    def test_events_close_on_shutdown_signal(self):
+        manager = self.ctx.queue_manager
+        for signal in ("shutdown", {"type": "shutdown"}, None):
+            with self.subTest(signal=signal):
+                events = queue.Queue()
+                with patch.object(manager, "subscribe_events", return_value=events):
+                    conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=2)
+                    try:
+                        conn.request("GET", "/api/events")
+                        with conn.getresponse() as response:
+                            self.assertEqual(response.readline(), b"event: snapshot\n")
+                            response.readline()  # data
+                            self.assertEqual(response.readline(), b"\n")
+                            if signal is None:
+                                self.ctx.stopping.set()
+                            else:
+                                events.put(signal)
+                            self.assertEqual(response.readline(), b"")
+                    finally:
+                        conn.close()
+
+    def test_server_close_notifies_queue_manager(self):
+        self.server.shutdown()
+        with patch.object(self.ctx.queue_manager, "notify_shutdown", create=True) as notify:
+            self.server.server_close()
+            self.assertTrue(self.ctx.stopping.is_set())
+            notify.assert_called_once_with()
 
 
 if __name__ == "__main__":

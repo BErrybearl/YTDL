@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import mimetypes
 import queue
@@ -41,6 +42,10 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 MAX_BODY_BYTES = 4 * 1024 * 1024  # JSON 请求体上限
 STREAM_CHUNK = 64 * 1024          # 预览流分块大小
 SSE_HEARTBEAT_SECONDS = 15
+SSE_STOP_CHECK_SECONDS = 0.25
+
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost"}
+_WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 _TASK_ACTION_RE = re.compile(r"^/api/tasks/([^/]+)/(pause|resume|cancel|retry)$")
 _TASK_ID_RE = re.compile(r"^/api/tasks/([^/]+)$")
@@ -120,6 +125,18 @@ class ApiHandler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------ 方法入口
 
+    def parse_request(self) -> bool:
+        if not super().parse_request():
+            return False
+        try:
+            self._validate_request_headers()
+        except ApiError as exc:
+            # 请求体尚未读出，关闭连接以免将其当作下一条请求。
+            self.close_connection = True
+            self._safe_error(exc.status, exc.message, exc.code)
+            return False
+        return True
+
     def do_GET(self) -> None:
         self._dispatch(self._handle_get)
 
@@ -145,6 +162,24 @@ class ApiHandler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------ 通用工具
 
+    def _validate_request_headers(self) -> None:
+        authorities = {f"{host}:{self.server.server_port}" for host in _LOOPBACK_HOSTS}
+        hosts = self.headers.get_all("Host", [])
+        if len(hosts) != 1 or hosts[0].lower() not in _LOOPBACK_HOSTS | authorities:
+            raise ApiError(403, "Host 必须指向本地服务", "HOST_NOT_ALLOWED")
+
+        if self.command not in _WRITE_METHODS:
+            return
+        fetch_sites = self.headers.get_all("Sec-Fetch-Site", [])
+        if any(site.strip().lower() == "cross-site" for site in fetch_sites):
+            raise ApiError(403, "不允许跨站操作", "ORIGIN_NOT_ALLOWED")
+        origins = self.headers.get_all("Origin", [])
+        allowed_origins = {f"http://{authority}" for authority in authorities}
+        if origins and (len(origins) != 1 or origins[0] not in allowed_origins):
+            raise ApiError(403, "不允许跨站操作", "ORIGIN_NOT_ALLOWED")
+        if "Transfer-Encoding" in self.headers:
+            raise ApiError(400, "仅支持 Content-Length 请求体", "BAD_REQUEST")
+
     def _context(self) -> "AppContext":
         ctx = getattr(self.server, "ctx", None)
         if ctx is None:
@@ -166,7 +201,8 @@ class ApiHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(data)
+        if self.command != "HEAD":
+            self.wfile.write(data)
 
     def _send_error(self, status: int, message: str, code: str) -> None:
         self._send_json(status, {"error": message, "code": code})
@@ -180,7 +216,7 @@ class ApiHandler(BaseHTTPRequestHandler):
 
     def _read_json_body(self) -> dict[str, Any]:
         """读取 JSON 对象请求体；无请求体时返回空字典。"""
-        raw = self._read_body()
+        raw = self._read_body(require_json=True)
         if not raw.strip():
             return {}
         try:
@@ -191,7 +227,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             raise ApiError(400, "请求体必须是 JSON 对象", "INVALID_JSON")
         return data
 
-    def _read_body(self) -> bytes:
+    def _read_body(self, *, require_json: bool = False) -> bytes:
         """按 Content-Length 读取原始请求体，并限制最大体积。"""
         raw_length = self.headers.get("Content-Length", "").strip()
         if raw_length == "":
@@ -205,6 +241,12 @@ class ApiHandler(BaseHTTPRequestHandler):
         if length > MAX_BODY_BYTES:
             self.close_connection = True
             raise ApiError(413, "请求体过大", "PAYLOAD_TOO_LARGE")
+        if length and require_json:
+            content_types = self.headers.get_all("Content-Type", [])
+            if (len(content_types) != 1
+                    or content_types[0].split(";", 1)[0].strip().lower() != "application/json"):
+                self.close_connection = True
+                raise ApiError(415, "请求体必须使用 application/json", "UNSUPPORTED_MEDIA_TYPE")
         return self.rfile.read(length) if length else b""
 
     def _drain_body(self) -> None:
@@ -229,8 +271,11 @@ class ApiHandler(BaseHTTPRequestHandler):
 
         start, end, status = 0, size - 1, 200
         range_header = self.headers.get("Range")
-        if range_header:
-            parsed = file_ops.parse_range_header(range_header, size)
+        if range_header is not None:
+            try:
+                parsed = file_ops.parse_range_header(range_header, size)
+            except ValueError:
+                parsed = None
             if parsed is None:
                 self.send_response(416)
                 self.send_header("Content-Range", f"bytes */{size}")
@@ -427,6 +472,8 @@ class ApiHandler(BaseHTTPRequestHandler):
         # 先订阅再取快照，避免快照与增量之间丢事件
         events = ctx.queue_manager.subscribe_events()
         try:
+            if ctx.stopping.is_set():
+                return
             tasks = ctx.db.list_tasks(limit=500)
             summary = ctx.queue_manager.get_summary()
             snapshot = {
@@ -439,23 +486,32 @@ class ApiHandler(BaseHTTPRequestHandler):
                 "payload": snapshot,
                 "ts": utc_now_iso(),
             })
+            last_sent = time.monotonic()
             while not ctx.stopping.is_set():
                 try:
-                    event = events.get(timeout=SSE_HEARTBEAT_SECONDS)
+                    event = events.get(timeout=SSE_STOP_CHECK_SECONDS)
                 except queue.Empty:
-                    self._sse_write("heartbeat", {
-                        "type": "heartbeat",
-                        "payload": {},
-                        "ts": utc_now_iso(),
-                    })
+                    if ctx.stopping.is_set():
+                        break
+                    if time.monotonic() - last_sent >= SSE_HEARTBEAT_SECONDS:
+                        self._sse_write("heartbeat", {
+                            "type": "heartbeat",
+                            "payload": {},
+                            "ts": utc_now_iso(),
+                        })
+                        last_sent = time.monotonic()
                     continue
+                if event == "shutdown" or ctx.stopping.is_set():
+                    break
                 if isinstance(event, dict):
                     event_type = str(event.get("type") or "message")
-                    event_payload = event
                 else:
                     event_type = event.type
-                    event_payload = event.to_dict()
+                if event_type == "shutdown":
+                    break
+                event_payload = event if isinstance(event, dict) else event.to_dict()
                 self._sse_write(event_type, event_payload)
+                last_sent = time.monotonic()
         except (BrokenPipeError, ConnectionResetError, OSError):
             self.close_connection = True
         finally:
@@ -497,7 +553,11 @@ class ApiHandler(BaseHTTPRequestHandler):
                 "summary": ctx.queue_manager.get_summary(),
             })
         elif path == "/api/queue/clear-finished":
-            removed = ctx.db.clear_finished_tasks()
+            # 兼容尚未合并队列管理方法的独立分片。
+            if hasattr(ctx.queue_manager, "clear_finished_tasks"):
+                removed = ctx.queue_manager.clear_finished_tasks()
+            else:
+                removed = ctx.db.clear_finished_tasks()
             self._send_json(200, {"ok": True, "removed": int(removed)})
         elif path == "/api/queue/concurrency":
             self._handle_concurrency(ctx, body)
@@ -549,13 +609,16 @@ class ApiHandler(BaseHTTPRequestHandler):
 
         cfg = ctx.get_config()
         env = ctx.get_env()
+        parse_options: dict[str, Any] = {"env": env}
+        if "state_dir" in inspect.signature(parser.parse_url).parameters:
+            parse_options["state_dir"] = ctx.state_dir
         items: list[dict[str, Any]] = []
         errors: list[dict[str, str]] = []
         for raw in raw_urls:
             normalized = raw
             try:
                 normalized = parser.normalize_url(raw)
-                media = parser.parse_url(normalized, cfg, env=env)
+                media = parser.parse_url(normalized, cfg, **parse_options)
                 items.append(media.to_dict())
             except Exception as exc:  # 单个失败不影响批量其余项
                 message = str(exc).strip() or exc.__class__.__name__
@@ -584,10 +647,36 @@ class ApiHandler(BaseHTTPRequestHandler):
                     400, f"第 {index + 1} 项 URL 无效：{exc}", "INVALID_URL"
                 ) from None
 
-            options = DownloadOptions.from_dict(raw.get("options"))
+            raw_options = raw.get("options")
+            if raw_options is not None and not isinstance(raw_options, dict):
+                raise ApiError(400, "options 必须是 JSON 对象", "BAD_REQUEST")
+            options = DownloadOptions.from_dict(raw_options)
+            if options.output_template not in (None, ""):
+                valid, message = presets.validate_output_template(options.output_template)
+                if not valid:
+                    raise ApiError(400, message, "INVALID_OUTPUT_TEMPLATE")
+            if options.output_dir not in (None, ""):
+                try:
+                    output_dir = Path(options.output_dir).expanduser().resolve(strict=True)
+                    root = Path(cfg.download_dir).expanduser().resolve()
+                    allowed = output_dir.is_dir() and (
+                        output_dir == root or file_ops.is_path_allowed(output_dir, [root])
+                    )
+                except (OSError, RuntimeError, TypeError, ValueError):
+                    allowed = False
+                if not allowed:
+                    raise ApiError(
+                        400, "输出目录必须是下载目录或其下已存在的目录", "INVALID_OUTPUT_DIR"
+                    )
+                options.output_dir = str(output_dir)
+            if not isinstance(options.extra_args, str):
+                raise ApiError(400, "extra_args 必须是字符串", "INVALID_OPTIONS")
+            try:
+                media_key = build_media_key(options)
+            except ValueError as exc:
+                raise ApiError(400, str(exc), "INVALID_OPTIONS") from None
             extractor = str(raw.get("extractor") or "youtube")
             video_id = str(raw.get("video_id") or "")
-            media_key = build_media_key(options)
             allow_duplicate = bool(raw.get("allow_duplicate", False))
 
             # 只有拿到 video_id 才能可靠判重，避免误伤不同视频
@@ -812,12 +901,17 @@ class ApiHandler(BaseHTTPRequestHandler):
             raise ApiError(404, "接口不存在", "NOT_FOUND")
 
     def _handle_delete_task(self, ctx: "AppContext", task_id: str) -> None:
-        task = ctx.db.get_task(task_id)
-        if task is None:
-            raise ApiError(404, "任务不存在", "TASK_NOT_FOUND")
-        if task.status == TaskStatus.RUNNING.value:
-            raise ApiError(409, "运行中的任务不能删除", "TASK_RUNNING")
-        if not ctx.db.delete_task(task_id):
+        if hasattr(ctx.queue_manager, "delete_task"):
+            try:
+                removed = ctx.queue_manager.delete_task(task_id)
+            except ValueError as exc:
+                raise ApiError(409, str(exc) or "运行中的任务不能删除", "TASK_RUNNING") from None
+        else:
+            task = ctx.db.get_task(task_id)
+            if task is not None and task.status == TaskStatus.RUNNING.value:
+                raise ApiError(409, "运行中的任务不能删除", "TASK_RUNNING")
+            removed = task is not None and ctx.db.delete_task(task_id)
+        if not removed:
             raise ApiError(404, "任务不存在", "TASK_NOT_FOUND")
         self._send_json(200, {"ok": True})
 
