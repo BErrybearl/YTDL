@@ -83,12 +83,14 @@ class CmdBuilderTest(unittest.TestCase):
             js_runtime_path=js_runtime_path,
         )
 
-    def build(self, options: DownloadOptions, config: AppConfig | None = None, env: EnvStatus | None = None) -> list[str]:
+    def build(self, options: DownloadOptions, config: AppConfig | None = None,
+              env: EnvStatus | None = None, state_dir: Path | None = None) -> list[str]:
         return build_ytdlp_command(
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
             options,
             config or self.config,
             env or self.make_env(),
+            state_dir=state_dir,
         )
 
     # ---------------------------------------------------------------- 视频
@@ -216,6 +218,17 @@ class CmdBuilderTest(unittest.TestCase):
             os.path.normcase(os.path.normpath(str(cookie_file))),
         )
 
+    def test_file_cookies_use_custom_state_dir(self) -> None:
+        state_dir = self.tmp_path / "自定义 状态"
+        state_dir.mkdir()
+        cookie_file = state_dir / "cookies.txt"
+        cookie_file.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+        config = AppConfig(cookie_mode=CookieMode.FILE.value)
+
+        args = self.build(DownloadOptions(), config=config, state_dir=state_dir)
+
+        self.assertEqual(arg_after(args, "--cookies"), str(cookie_file))
+
     def test_proxy_argument(self) -> None:
         config = AppConfig(
             download_dir=str(self.output_dir),
@@ -226,12 +239,17 @@ class CmdBuilderTest(unittest.TestCase):
         self.assertEqual(arg_after(args, "--proxy"), "socks5://127.0.0.1:1080")
 
     def test_js_runtimes(self) -> None:
-        env = self.make_env(js_runtime="node", js_runtime_path="node")
+        runtime_path = str(self.tmp_path / "JS 运行时" / "node.exe")
+        env = self.make_env(js_runtime="node", js_runtime_path=runtime_path)
         args = self.build(DownloadOptions(), env=env)
 
-        runtime = arg_after(args, "--js-runtimes")
-        self.assertIsNotNone(runtime, "检测到 JS 运行时应传入 --js-runtimes")
-        self.assertEqual(runtime.split(":")[0], "node")
+        self.assertEqual(arg_after(args, "--js-runtimes"), f"node:{runtime_path}")
+
+        for path in (None, ""):
+            with self.subTest(path=path):
+                env = self.make_env(js_runtime="node", js_runtime_path=path)
+                args = self.build(DownloadOptions(), env=env)
+                self.assertEqual(arg_after(args, "--js-runtimes"), "node")
 
         no_runtime_args = self.build(DownloadOptions(), env=self.make_env())
         self.assertNotIn("--js-runtimes", no_runtime_args)
@@ -247,6 +265,15 @@ class CmdBuilderTest(unittest.TestCase):
 
         self.assertTrue(has_path_arg(args, str(self.output_dir)), "应包含输出目录")
         self.assertTrue(any(template in item for item in args), "应包含输出模板")
+
+    def test_invalid_output_template_is_rejected(self) -> None:
+        for template, message in (
+            ("../%(title)s.%(ext)s", "不能包含上级目录"),
+            ("", "输出模板不能为空"),
+        ):
+            with self.subTest(template=template):
+                with self.assertRaisesRegex(ValueError, message):
+                    self.build(DownloadOptions(output_template=template))
 
     def test_valid_extra_args_are_appended(self) -> None:
         options = DownloadOptions(extra_args="--limit-rate 5M --retries 3")
